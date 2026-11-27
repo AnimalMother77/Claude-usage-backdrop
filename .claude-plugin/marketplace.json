@@ -1,0 +1,11 @@
+{
+  "name": "john-wroath-mods",
+  "owner": { "name": "John Wroath" },
+  "plugins": [
+    {
+      "name": "usage-backdrop",
+      "source": "./",
+      "description": "Draws your Claude plan usage behind the conversation: a weekly tide, a 5-hour ring and a 30-day token skyline."
+    }
+  ]
+}
