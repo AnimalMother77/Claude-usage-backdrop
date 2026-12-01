@@ -10,6 +10,9 @@ import type { DayUsage, History, LimitWindow, Limits } from '../types'
 const SCENE = 'usage'
 const STORE_FILES = 'files-1'
 const STORE_HISTORY = 'history-1'
+const STORE_LIMITS = 'limits-1'
+// A rate-limit reading older than this is drawn with an "as of" note.
+const STALE_MS = 15 * 60_000
 const DAYS_SHOWN = 30
 const REFRESH_MS = 60_000
 const BYTES_PER_RUN = 6 * 1024 * 1024
@@ -57,6 +60,14 @@ export const register: Register = on => {
       const fresh = fromRateLimits(usage.rateLimits, await $.clock.now())
       if (fresh.fiveHour !== null || fresh.sevenDay !== null) {
         await update($, limits, () => fresh)
+        await $.store.set(STORE_LIMITS, fresh)
+      } else {
+        // No response has reported the windows yet in this process (a fresh
+        // or resumed session): show the last reading until one arrives.
+        const kept = await $.store.get(STORE_LIMITS)
+        if (isLimits(kept)) {
+          await update($, limits, () => kept)
+        }
       }
     } catch (error) {
       $.ui.log(`usage-backdrop: usage unavailable: ${String(error)}`)
@@ -84,6 +95,7 @@ export const register: Register = on => {
     const fresh = fromRateLimits(e.rateLimits, await $.clock.now())
     if (fresh.fiveHour !== null || fresh.sevenDay !== null) {
       await update($, limits, () => fresh)
+      await $.store.set(STORE_LIMITS, fresh)
     }
     return next(e)
   })
@@ -108,7 +120,9 @@ export const register: Register = on => {
     const { Svg } = $.ui.resolve(e)
     const lim = await read($, limits)
     const hist = await read($, history)
-    return <Svg source={scene(lim, hist)} alt={describe(lim, hist)} isInteractive />
+    const now = await $.clock.now()
+
+    return <Svg source={scene(lim, hist, now)} alt={describe(lim, hist)} isInteractive />
   })
 }
 
@@ -339,20 +353,29 @@ const TIDE_W = 110
 const H = 1000
 const W = 1600
 
-function scene(lim: Limits, hist: History): string {
+function scene(lim: Limits, hist: History, now: number): string {
+  const isStale = lim.updatedAt > 0 && now - lim.updatedAt > STALE_MS
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%">`,
     `<style>${STYLE}</style>`,
     `<rect class="bg" x="0" y="0" width="100%" height="100%"/>`,
     `<svg x="0" y="0" width="100%" height="100%" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMaxYMin meet">`,
-    ring(lim.fiveHour),
+    ring(settled(lim.fiveHour, now), isStale ? lim.updatedAt : 0),
     skyline(hist),
     `</svg>`,
     `<svg x="0" y="0" width="100%" height="100%" viewBox="0 0 ${TIDE_W} ${H}" preserveAspectRatio="xMaxYMid meet">`,
-    tide(lim.sevenDay),
+    tide(settled(lim.sevenDay, now)),
     `</svg>`,
     `</svg>`,
   ].join('')
+}
+
+/** A kept reading whose window has since reset is drawn empty, not at its old level. */
+function settled(w: LimitWindow | null, now: number): LimitWindow | null {
+  if (w === null || w.resetsAt === undefined) return w
+  const resetsAt = Date.parse(w.resetsAt)
+  if (Number.isNaN(resetsAt) || resetsAt > now) return w
+  return { percent: 0 }
 }
 
 function tide(w: LimitWindow | null): string {
@@ -442,7 +465,7 @@ function skyline(hist: History): string {
   )
 }
 
-function ring(w: LimitWindow | null): string {
+function ring(w: LimitWindow | null, asOf: number): string {
   const cx = 1260
   const cy = 200
   const r = 84
@@ -478,6 +501,9 @@ function ring(w: LimitWindow | null): string {
       : '',
     figure,
     `<text class="ac sans" x="${cx}" y="${cy + r + 44}" text-anchor="middle" font-size="15" font-style="italic">5-hour window</text>`,
+    asOf > 0
+      ? `<text class="t2 sans" x="${cx}" y="${cy + r + 66}" text-anchor="middle" font-size="12">as of <tspan class="mono">${resetLabel(new Date(asOf).toISOString(), true)}</tspan></text>`
+      : '',
   ].join('')
 }
 
@@ -547,6 +573,14 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function byteLength(s: string): number {
   return new TextEncoder().encode(s).length
+}
+
+function isLimits(v: unknown): v is Limits {
+  if (typeof v !== 'object' || v === null) return false
+  const l = v as Limits
+  const okWindow = (w: unknown) =>
+    w === null || (typeof w === 'object' && w !== null && typeof (w as LimitWindow).percent === 'number')
+  return typeof l.updatedAt === 'number' && okWindow(l.fiveHour) && okWindow(l.sevenDay)
 }
 
 function isHistory(v: unknown): v is History {

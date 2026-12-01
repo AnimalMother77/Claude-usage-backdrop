@@ -1,6 +1,6 @@
 {
   "name": "usage-backdrop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Draws Claude plan usage behind the conversation: a weekly tide, a 5-hour ring and a 30-day token skyline.",
   "author": { "name": "John Wroath" },
   "license": "MIT",
